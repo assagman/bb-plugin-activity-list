@@ -4,20 +4,35 @@
 // headers roll up the states inside them, and chips filter by state.
 import {
   type PluginThreadListProps,
+  experimental_useRpcQuery as useRpcQuery,
   experimental_useSidebarThreads as useSidebarThreads,
 } from "@get-bb/plugin-sdk/app";
 import { useMemo } from "react";
 import { FilterBar } from "./FilterBar.tsx";
 import { GroupSection, useRowContext } from "./GroupSection.tsx";
 import { buildGroups, STATUS_LABEL } from "./model.ts";
+import { EMPTY_ORIGINS } from "./origin.ts";
+import { originRpcContract } from "./origin-contract.ts";
 import { useListPrefs } from "./prefs.ts";
 
 /** The slot's root: filter bar, Pinned, then project groups by activity. */
 export function ActivityList({ activeThreadId, onNavigate }: PluginThreadListProps) {
   const { status, threads, projects } = useSidebarThreads();
+  const { data: originData } = useRpcQuery({
+    contract: originRpcContract,
+    method: "listOrigins",
+    input: null,
+  });
+  const storedOrigins = originData?.origins ?? EMPTY_ORIGINS;
   const { prefs, toggleGroup, toggleThread, setFilter } = useListPrefs();
   const groups = useMemo(() => buildGroups(threads, projects), [threads, projects]);
-  const rows = useRowContext(activeThreadId, prefs.collapsedThreads, toggleThread, onNavigate);
+  const rows = useRowContext(
+    activeThreadId,
+    prefs.collapsedThreads,
+    storedOrigins,
+    toggleThread,
+    onNavigate,
+  );
 
   if (status === "loading" && threads.length === 0) {
     return <p className="px-3 py-2 text-xs text-muted-foreground">Loading threads…</p>;

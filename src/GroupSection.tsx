@@ -19,6 +19,7 @@ import {
   type ThreadNode,
   threadActivityAt,
 } from "./model.ts";
+import { type OriginRecord, resolveThreadOrigin } from "./origin.ts";
 import { STATUS_TONE } from "./StatusGlyph.tsx";
 import { NO_THREADS, ThreadRow } from "./ThreadRow.tsx";
 import { cx, FOCUS_RING, HEADER_GAP, META_TEXT, REVEAL_ON_INTENT } from "./ui.ts";
@@ -39,6 +40,7 @@ function newThreadLabel(projectName: string): string {
 export interface RowContext {
   activeThreadId: string | null;
   collapsedThreads: ReadonlySet<string>;
+  storedOrigins: OriginRecord;
   onToggleThread: (id: string) => void;
   onNavigate: () => void;
 }
@@ -208,6 +210,7 @@ function FlatThreadRow({ thread, rows }: { thread: Thread; rows: RowContext }) {
   return (
     <ThreadRow
       thread={thread}
+      origin={resolveThreadOrigin(thread, rows.storedOrigins)}
       depth={0}
       activityAt={threadActivityAt(thread)}
       isActive={thread.id === rows.activeThreadId}
@@ -247,6 +250,7 @@ function ThreadTree({
     <>
       <ThreadRow
         thread={node.thread}
+        origin={resolveThreadOrigin(node.thread, rows.storedOrigins)}
         depth={depth}
         activityAt={node.activityAt}
         isActive={node.thread.id === rows.activeThreadId}
@@ -276,6 +280,7 @@ function ThreadTree({
 export function useRowContext(
   activeThreadId: string | null,
   collapsedThreads: readonly string[],
+  storedOrigins: OriginRecord,
   onToggleThread: (id: string) => void,
   onNavigate: () => void,
 ): RowContext {
@@ -284,9 +289,10 @@ export function useRowContext(
     () => ({
       activeThreadId,
       collapsedThreads: collapsedSet,
+      storedOrigins,
       onToggleThread,
       onNavigate,
     }),
-    [activeThreadId, collapsedSet, onToggleThread, onNavigate],
+    [activeThreadId, collapsedSet, storedOrigins, onToggleThread, onNavigate],
   );
 }

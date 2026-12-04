@@ -3,6 +3,9 @@
 // sort and status rules on every pushed tip. Exits non-zero on the first
 // broken rule, naming it.
 import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import {
   ancestorIds,
   buildGroups,
@@ -21,6 +24,29 @@ import {
   threadStatus,
   threadsWithStatus,
 } from "../src/model.ts";
+import {
+  classifyDispatchOrigin,
+  type DispatchOriginInput,
+  EMPTY_ORIGINS,
+  hasImmutableLiveOrigin,
+  MAX_STORED_ORIGINS,
+  MAX_STORED_ORIGINS_BYTES,
+  type OriginThread,
+  parseStoredOrigins,
+  recordOrigin,
+  resolveThreadOrigin,
+  serializeOrigins,
+  trackBoundedId,
+} from "../src/origin.ts";
+import {
+  isBackfillMarkerComplete,
+  mergeBackfilledOrigins,
+  parseStartedThreadsLedger,
+  STARTED_THREADS_FILENAME,
+  scanStartedThreadsLedgers,
+  THREAD_STORAGE_DIRNAME,
+} from "../src/origin-backfill.ts";
+import { listOriginsOutputSchema, nullInputSchema } from "../src/origin-contract.ts";
 import { parsePrefs } from "../src/prefs-parse.ts";
 
 /** Fixed clock so ages and orders never depend on when the gate runs. */
@@ -57,7 +83,28 @@ function thread(
   };
 }
 
-const checks: [string, () => void][] = [
+function dispatch(overrides: Partial<DispatchOriginInput> = {}): DispatchOriginInput {
+  return {
+    thread: {
+      id: "thr_1",
+      status: "pending",
+      originPluginId: null,
+      parentThreadId: null,
+      lifecycleOwnerThreadId: null,
+      originKind: null,
+      queuedMessageCount: 0,
+    },
+    origin: "app",
+    originPluginId: null,
+    initiator: "user",
+    senderThreadId: null,
+    parentThreadId: null,
+    queuedMessages: [],
+    ...overrides,
+  };
+}
+
+const checks: [string, () => void | Promise<void>][] = [
   [
     "projects sort by latest activity, not by creation order",
     () => {
@@ -406,12 +453,388 @@ const checks: [string, () => void][] = [
       assert.equal(groupView(pinned, "all", false, null), null);
     },
   ],
+  [
+    "dispatch origin classifies initial creation and keeps UI forks user",
+    () => {
+      // User opening or forking from the BB UI stays user.
+      assert.equal(classifyDispatchOrigin(dispatch()), "user");
+      assert.equal(
+        classifyDispatchOrigin(
+          dispatch({
+            parentThreadId: "thr_parent",
+            thread: {
+              id: "thr_fork",
+              status: "pending",
+              originPluginId: null,
+              parentThreadId: "thr_parent",
+              lifecycleOwnerThreadId: null,
+              originKind: "fork",
+              queuedMessageCount: 0,
+            },
+          }),
+        ),
+        "user",
+      );
+      // Agent forking via CLI classifies as agent.
+      assert.equal(
+        classifyDispatchOrigin(
+          dispatch({
+            origin: "cli",
+            parentThreadId: "thr_parent",
+            thread: {
+              id: "thr_cli_fork",
+              status: "pending",
+              originPluginId: null,
+              parentThreadId: "thr_parent",
+              lifecycleOwnerThreadId: null,
+              originKind: "fork",
+              queuedMessageCount: 0,
+            },
+          }),
+        ),
+        "agent",
+      );
+      // Standalone agent thread spawned via CLI or SDK without a parent.
+      assert.equal(classifyDispatchOrigin(dispatch({ origin: "cli" })), "agent");
+      assert.equal(classifyDispatchOrigin(dispatch({ origin: "sdk" })), "agent");
+      // Automations plugin gets its own class; other plugins map to agent.
+      assert.equal(
+        classifyDispatchOrigin(dispatch({ origin: "plugin", originPluginId: "automations" })),
+        "automation",
+      );
+      assert.equal(
+        classifyDispatchOrigin(dispatch({ origin: "plugin", originPluginId: "super-agent" })),
+        "agent",
+      );
+      // Non-fork child / lifecycle-owned threads classify as agent even with app origin.
+      assert.equal(classifyDispatchOrigin(dispatch({ parentThreadId: "thr_parent" })), "agent");
+    },
+  ],
+  [
+    "dispatch origin ignores follow-ups, null origins, and skips immutable live origins from KV",
+    () => {
+      // Inline follow-up on a still-pending thread with queued creation messages is ignored.
+      assert.equal(
+        classifyDispatchOrigin(
+          dispatch({
+            origin: "plugin",
+            originPluginId: "super-agent",
+            thread: {
+              id: "thr_queued_user",
+              status: "pending",
+              originPluginId: null,
+              parentThreadId: null,
+              lifecycleOwnerThreadId: null,
+              originKind: null,
+              queuedMessageCount: 1,
+            },
+          }),
+        ),
+        null,
+      );
+      // Core-driven sends/retries carry null origin and never classify as initial creation.
+      assert.equal(classifyDispatchOrigin(dispatch({ origin: null, initiator: "agent" })), null);
+      // Immutable live origin helper skips plugin/lifecycle-owned threads from KV writes.
+      assert.equal(
+        hasImmutableLiveOrigin({ originPluginId: "automations", lifecycleOwnerThreadId: null }),
+        true,
+      );
+      assert.equal(
+        hasImmutableLiveOrigin({ originPluginId: null, lifecycleOwnerThreadId: "thr_owner" }),
+        true,
+      );
+      assert.equal(
+        hasImmutableLiveOrigin({ originPluginId: null, lifecycleOwnerThreadId: null }),
+        false,
+      );
+      // Grouped retry on a pending thread follows the first queued message.
+      assert.equal(
+        classifyDispatchOrigin(
+          dispatch({
+            origin: "mixed",
+            initiator: "mixed",
+            queuedMessages: [
+              { origin: "app", originPluginId: null, initiator: "user", senderThreadId: null },
+              {
+                origin: "cli",
+                originPluginId: null,
+                initiator: "agent",
+                senderThreadId: "thr_agent",
+              },
+            ],
+          }),
+        ),
+        "user",
+      );
+      // Follow-up tell on an already-started user thread is ignored.
+      assert.equal(
+        classifyDispatchOrigin(
+          dispatch({
+            thread: {
+              id: "thr_1",
+              status: "idle",
+              originPluginId: null,
+              parentThreadId: null,
+              lifecycleOwnerThreadId: null,
+              originKind: null,
+              queuedMessageCount: 0,
+            },
+            origin: "cli",
+            initiator: "agent",
+            senderThreadId: "thr_other",
+          }),
+        ),
+        null,
+      );
+    },
+  ],
+  [
+    "row origin prefers live bb fields, keeps UI forks user, and ignores prototype keys",
+    () => {
+      const row = (id: string, extra: Partial<OriginThread> = {}): OriginThread => ({
+        id,
+        parentThreadId: null,
+        lifecycleOwnerThreadId: null,
+        originPluginId: null,
+        originKind: null,
+        ...extra,
+      });
+      assert.equal(resolveThreadOrigin(row("thr_u"), EMPTY_ORIGINS), "user");
+      assert.equal(
+        resolveThreadOrigin(
+          row("thr_ui_fork", { parentThreadId: "thr_p", originKind: "fork" }),
+          EMPTY_ORIGINS,
+        ),
+        "user",
+      );
+      assert.equal(
+        resolveThreadOrigin(row("thr_cli_fork", { parentThreadId: "thr_p", originKind: "fork" }), {
+          thr_cli_fork: "agent",
+        }),
+        "agent",
+      );
+      assert.equal(
+        resolveThreadOrigin(row("thr_auto", { originPluginId: "automations" }), EMPTY_ORIGINS),
+        "automation",
+      );
+      assert.equal(
+        resolveThreadOrigin(row("thr_child", { parentThreadId: "thr_p" }), EMPTY_ORIGINS),
+        "agent",
+      );
+      assert.equal(
+        resolveThreadOrigin(row("thr_owned", { lifecycleOwnerThreadId: "thr_p" }), EMPTY_ORIGINS),
+        "agent",
+      );
+      assert.equal(
+        resolveThreadOrigin(row("thr_plugin", { originPluginId: "super-agent" }), EMPTY_ORIGINS),
+        "agent",
+      );
+      assert.equal(
+        resolveThreadOrigin(row("thr_root_agent"), { thr_root_agent: "agent" }),
+        "agent",
+      );
+      // Prototype property names must never resolve as non-user origins.
+      assert.equal(resolveThreadOrigin(row("toString"), EMPTY_ORIGINS), "user");
+      assert.equal(resolveThreadOrigin(row("constructor"), EMPTY_ORIGINS), "user");
+    },
+  ],
+  [
+    "stored origins enforce entry and UTF-8 JSON byte budgets with FIFO eviction",
+    () => {
+      const corrupt = JSON.parse(
+        '{"thr_a":"agent","thr_b":"automation","thr_bad":"user","":"agent","__proto__":"agent"}',
+      );
+      const parsed = parseStoredOrigins(corrupt);
+      assert.deepEqual(serializeOrigins(parsed), { thr_a: "agent", thr_b: "automation" });
+      assert.equal(parseStoredOrigins(["not", "an", "object"]).size, 0);
+
+      const bounded = new Map<string, "agent" | "automation">();
+      assert.equal(recordOrigin(bounded, "thr_1", "agent", 2), true);
+      assert.equal(recordOrigin(bounded, "thr_1", "automation", 2), false);
+      assert.equal(recordOrigin(bounded, "thr_2", "automation", 2), true);
+      assert.equal(recordOrigin(bounded, "thr_3", "agent", 2), true);
+      assert.deepEqual(serializeOrigins(bounded), { thr_2: "automation", thr_3: "agent" });
+
+      // Byte budget caps oversized ids well under bb's 256 KiB KV limit.
+      const byteCapped = new Map<string, "agent" | "automation">();
+      const longA = `thr_${"a".repeat(200)}`;
+      const longB = `thr_${"b".repeat(200)}`;
+      const longC = `thr_é${"c".repeat(200)}`;
+      const smallByteLimit = 460;
+      assert.equal(recordOrigin(byteCapped, longA, "agent", 10, smallByteLimit), true);
+      assert.equal(recordOrigin(byteCapped, longB, "agent", 10, smallByteLimit), true);
+      assert.equal(recordOrigin(byteCapped, longC, "agent", 10, smallByteLimit), true);
+      assert.ok(
+        Buffer.byteLength(JSON.stringify(serializeOrigins(byteCapped)), "utf8") <= smallByteLimit,
+      );
+      assert.equal(byteCapped.has(longC), true);
+      assert.equal(byteCapped.has(longA), false);
+
+      const userIds = new Set<string>();
+      trackBoundedId(userIds, "u1", 2);
+      trackBoundedId(userIds, "u2", 2);
+      trackBoundedId(userIds, "u3", 2);
+      assert.deepEqual([...userIds], ["u2", "u3"]);
+    },
+  ],
+  [
+    "origin RPC schemas accept valid payloads and reject count- or byte-oversized ones",
+    () => {
+      assert.deepEqual(nullInputSchema["~standard"].validate(null), { value: null });
+      assert.ok(nullInputSchema["~standard"].validate({}).issues);
+      assert.deepEqual(
+        listOriginsOutputSchema["~standard"].validate({
+          origins: { thr_1: "agent", thr_2: "automation" },
+        }),
+        { value: { origins: { thr_1: "agent", thr_2: "automation" } } },
+      );
+      assert.ok(
+        listOriginsOutputSchema["~standard"].validate({ origins: { thr_1: "user" } }).issues,
+      );
+      assert.ok(listOriginsOutputSchema["~standard"].validate({ origins: {}, extra: true }).issues);
+      const countOversized: Record<string, "agent"> = {};
+      for (let i = 0; i <= MAX_STORED_ORIGINS; i += 1) countOversized[`t_${i}`] = "agent";
+      assert.ok(listOriginsOutputSchema["~standard"].validate({ origins: countOversized }).issues);
+      const byteOversized: Record<string, "agent"> = {};
+      for (let i = 0; i < 1_000; i += 1) {
+        const key = `thr_${String(i).padStart(4, "0")}_${"x".repeat(240)}`;
+        byteOversized[key] = "agent";
+      }
+      assert.ok(
+        Buffer.byteLength(JSON.stringify(byteOversized), "utf8") > MAX_STORED_ORIGINS_BYTES,
+      );
+      assert.ok(listOriginsOutputSchema["~standard"].validate({ origins: byteOversized }).issues);
+    },
+  ],
+  [
+    "started-threads ledger parsing and backfill merging keep live origins within byte and count caps",
+    () => {
+      const ledger = [
+        "# comment line",
+        "",
+        "thr_helper1 helper",
+        "thr_main1 main",
+        "thr_helper1 main",
+        "thr_bare\r",
+        "thr_owner main",
+        `thr_${"z".repeat(80)} main`,
+        "not_a_thread helper",
+        "__proto__ helper",
+      ].join("\n");
+      // Deduplicates keeping newest occurrence and rejects oversized (>64 char) forged ids.
+      assert.deepEqual(parseStartedThreadsLedger(ledger, "thr_owner"), [
+        "thr_main1",
+        "thr_helper1",
+        "thr_bare",
+      ]);
+
+      const existing = new Map<string, "agent" | "automation">([
+        ["thr_auto", "automation"],
+        ["thr_live", "agent"],
+      ]);
+      const merged = mergeBackfilledOrigins(
+        existing,
+        ["thr_old1", "thr_auto", "thr_excluded", "thr_old2", "thr_old1"],
+        new Set(["thr_excluded"]),
+        3,
+      );
+      // Cap of 3 keeps the newest backfilled id plus both live entries, never
+      // overwriting thr_auto or evicting live entries behind older history.
+      assert.equal(merged.added, 1);
+      assert.deepEqual(serializeOrigins(merged.origins), {
+        thr_old1: "agent",
+        thr_auto: "automation",
+        thr_live: "agent",
+      });
+
+      // Byte budget caps backfill so KV serialization can never exceed 256 KiB.
+      const manyLong = Array.from(
+        { length: 1_200 },
+        (_, i) => `thr_${String(i).padStart(4, "0")}_${"a".repeat(200)}`,
+      );
+      const byteBounded = mergeBackfilledOrigins(existing, manyLong);
+      assert.ok(
+        Buffer.byteLength(JSON.stringify(serializeOrigins(byteBounded.origins)), "utf8") <=
+          MAX_STORED_ORIGINS_BYTES,
+      );
+      assert.equal(byteBounded.origins.get("thr_auto"), "automation");
+      assert.equal(byteBounded.origins.get("thr_live"), "agent");
+
+      assert.equal(isBackfillMarkerComplete({ completedAt: 1_700_000_000_000 }), true);
+      assert.equal(isBackfillMarkerComplete({ completedAt: 0 }), false);
+      assert.equal(isBackfillMarkerComplete(null), false);
+    },
+  ],
+  [
+    "ledger backfill scanner orders by mtime, bounds results, skips symlinks/oversized, honors abort",
+    async () => {
+      const tmp = await mkdtemp(path.join(os.tmpdir(), "activity-list-smoke-"));
+      try {
+        // Missing thread-storage directory returns empty cleanly.
+        assert.deepEqual(await scanStartedThreadsLedgers(tmp), {
+          threadIds: [],
+          ledgerCount: 0,
+          skippedCount: 0,
+        });
+
+        const storage = path.join(tmp, THREAD_STORAGE_DIRNAME);
+        // Deliberately name the older dir lexically first so it is scanned before the newer dir.
+        const dirOld = path.join(storage, "thr_parent_a_old");
+        const dirNew = path.join(storage, "thr_parent_z_new");
+        const dirBig = path.join(storage, "thr_parent_big");
+        const dirSymFile = path.join(storage, "thr_parent_sym");
+        const externalDir = path.join(tmp, "outside");
+        await Promise.all([
+          mkdir(dirOld, { recursive: true }),
+          mkdir(dirNew, { recursive: true }),
+          mkdir(dirBig, { recursive: true }),
+          mkdir(dirSymFile, { recursive: true }),
+          mkdir(externalDir, { recursive: true }),
+        ]);
+
+        const oldFile = path.join(dirOld, STARTED_THREADS_FILENAME);
+        const newFile = path.join(dirNew, STARTED_THREADS_FILENAME);
+        const bigFile = path.join(dirBig, STARTED_THREADS_FILENAME);
+        const outsideFile = path.join(externalDir, STARTED_THREADS_FILENAME);
+        await writeFile(oldFile, "thr_first main\nthr_shared main\nthr_parent_a_old helper\n");
+        await writeFile(newFile, "thr_second main\nthr_shared helper\n");
+        await writeFile(bigFile, `${"thr_big main\n".repeat(40)}`);
+        await writeFile(outsideFile, "thr_secret_leak main\n");
+
+        const tOld = new Date("2026-01-01T00:00:00Z");
+        const tNew = new Date("2026-02-01T00:00:00Z");
+        await utimes(oldFile, tOld, tOld);
+        await utimes(newFile, tNew, tNew);
+
+        await symlink(outsideFile, path.join(dirSymFile, STARTED_THREADS_FILENAME));
+        await symlink(externalDir, path.join(storage, "thr_symlink_dir"));
+
+        const result = await scanStartedThreadsLedgers(tmp, { maxFileBytes: 128 });
+        assert.deepEqual(result.threadIds, ["thr_first", "thr_second", "thr_shared"]);
+        assert.equal(result.ledgerCount, 2);
+        assert.equal(result.skippedCount, 2);
+
+        const capped = await scanStartedThreadsLedgers(tmp, { maxFileBytes: 128, maxResults: 2 });
+        assert.deepEqual(capped.threadIds, ["thr_second", "thr_shared"]);
+
+        const aborted = new AbortController();
+        aborted.abort();
+        assert.deepEqual(await scanStartedThreadsLedgers(tmp, { signal: aborted.signal }), {
+          threadIds: [],
+          ledgerCount: 0,
+          skippedCount: 0,
+        });
+      } finally {
+        await rm(tmp, { recursive: true, force: true });
+      }
+    },
+  ],
 ];
 
 let failed = 0;
 for (const [name, run] of checks) {
   try {
-    run();
+    await run();
     console.log(`ok   ${name}`);
   } catch (error) {
     failed += 1;

@@ -9,6 +9,8 @@ import {
   type StatusFilter,
   type StatusKind,
 } from "./model.ts";
+import { ORIGIN_STYLE, OriginGlyph } from "./OriginGlyph.tsx";
+import { ORIGIN_LABEL, STORED_ORIGIN_KINDS } from "./origin.ts";
 import { StatusGlyph } from "./StatusGlyph.tsx";
 import { cx, FOCUS_RING } from "./ui.ts";
 
@@ -50,8 +52,8 @@ export function FilterBar({
         <button
           type="button"
           aria-expanded={showLegend}
-          aria-label="What the status colors mean"
-          title="What the status colors mean"
+          aria-label="What the status and origin cues mean"
+          title="What the status and origin cues mean"
           onClick={() => setShowLegend((open) => !open)}
           className={cx(
             "ml-auto inline-flex size-6 items-center justify-center rounded-full text-xs text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground aria-expanded:bg-sidebar-accent",
@@ -97,19 +99,36 @@ function FilterChip({
   );
 }
 
-/** Key to every glyph, in attention order. */
+/** Key to every glyph and non-user row tint, in attention order. */
 function StatusLegend() {
   return (
-    <ul
-      aria-label="Status colors"
-      className="mx-1 mb-1 grid grid-cols-2 gap-x-2 gap-y-1 rounded-md border border-sidebar-border px-2 py-1.5 text-xs text-muted-foreground"
-    >
-      {STATUS_PRIORITY.map((kind) => (
-        <li key={kind} className="flex items-center gap-1.5">
-          <StatusGlyph kind={kind} />
-          <span className="truncate">{STATUS_LABEL[kind]}</span>
-        </li>
-      ))}
-    </ul>
+    <div className="mx-1 mb-1 rounded-md border border-sidebar-border px-2 py-1.5 text-xs text-muted-foreground">
+      <ul aria-label="Status colors" className="grid grid-cols-2 gap-x-2 gap-y-1">
+        {STATUS_PRIORITY.map((kind) => (
+          <li key={kind} className="flex items-center gap-1.5">
+            <StatusGlyph kind={kind} />
+            <span className="truncate">{STATUS_LABEL[kind]}</span>
+          </li>
+        ))}
+      </ul>
+      <ul
+        aria-label="Thread origins"
+        className="mt-1.5 grid grid-cols-2 gap-x-2 gap-y-1 border-t border-sidebar-border pt-1.5"
+      >
+        {STORED_ORIGIN_KINDS.map((kind) => (
+          <li key={kind} className="flex items-center gap-1.5">
+            <span
+              className={cx(
+                "inline-flex size-4 shrink-0 items-center justify-center rounded border border-sidebar-border",
+                ORIGIN_STYLE[kind].tint,
+              )}
+            >
+              <OriginGlyph origin={kind} />
+            </span>
+            <span className="truncate">{ORIGIN_LABEL[kind]}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }

@@ -19,6 +19,8 @@ import {
 import { memo, useMemo } from "react";
 import { useNow } from "./clock.ts";
 import { formatAge, rowState, type StatusKind } from "./model.ts";
+import { ORIGIN_STYLE, OriginGlyph } from "./OriginGlyph.tsx";
+import { ORIGIN_LABEL, type ThreadOrigin } from "./origin.ts";
 import { StatusGlyph } from "./StatusGlyph.tsx";
 import { cx, FOCUS_RING, KEYCAP_TEXT, META_TEXT, REVEAL_ON_INTENT, ROW_GAP } from "./ui.ts";
 
@@ -65,6 +67,8 @@ function toActionTarget(thread: PluginSidebarThread): PluginThreadActionTarget {
 
 export interface ThreadRowProps {
   thread: PluginSidebarThread;
+  /** Who opened the thread; non-user rows get a subtle resting tint. */
+  origin: ThreadOrigin;
   depth: number;
   /** Activity time the age label shows; a parent's includes its subtree. */
   activityAt: number;
@@ -84,6 +88,7 @@ export interface ThreadRowProps {
 
 export const ThreadRow = memo(function ThreadRow({
   thread,
+  origin,
   depth,
   activityAt,
   isActive,
@@ -107,6 +112,10 @@ export const ThreadRow = memo(function ThreadRow({
   // Another plugin's status replaces bb's glyph, so this list's tint would
   // disagree with what the row shows; the row stays plain then.
   const accent = resolved.rowStatus ? undefined : STATUS_ACCENT[kind];
+  const nonUserOrigin = origin === "user" ? null : origin;
+  // Urgent status tints win over creator-origin tints; user rows stay plain.
+  const rowBg = accent?.row ?? (nonUserOrigin ? ORIGIN_STYLE[nonUserOrigin].tint : undefined);
+  const originSuffix = nonUserOrigin ? `, ${ORIGIN_LABEL[nonUserOrigin]}` : "";
   const target = useMemo(() => toActionTarget(thread), [thread]);
   const childLabel = toggleLocked
     ? `${childCount} sub-threads, kept open: it contains the open thread`
@@ -115,11 +124,12 @@ export const ThreadRow = memo(function ThreadRow({
     <ThreadActionsContextMenu thread={target}>
       <div
         data-active={isActive || undefined}
+        data-origin={nonUserOrigin ?? undefined}
         className={cx(
           "group/row relative flex h-7 items-center rounded-md pr-1 text-sm",
           ROW_GAP,
           "hover:bg-sidebar-accent data-[active]:bg-sidebar-accent data-[active]:text-sidebar-accent-foreground",
-          accent?.row,
+          rowBg,
         )}
         style={{ paddingLeft: ROW_BASE_PADDING_PX + depth * INDENT_PX }}
       >
@@ -137,7 +147,7 @@ export const ThreadRow = memo(function ThreadRow({
           draggable={false}
           data-sidebar-thread-shortcut-target=""
           data-sidebar-thread-id={thread.id}
-          aria-label={`${thread.displayTitle}, ${label}`}
+          aria-label={`${thread.displayTitle}, ${label}${originSuffix}`}
           aria-current={isActive ? "page" : undefined}
           aria-keyshortcuts={shortcut?.ariaKeyshortcuts}
           {...splitProps}
@@ -191,6 +201,7 @@ export const ThreadRow = memo(function ThreadRow({
             {childCount}
           </button>
         ) : null}
+        {nonUserOrigin ? <OriginGlyph origin={nonUserOrigin} /> : null}
         {shortcut ? (
           <kbd className={KEYCAP_CLASS}>{shortcut.label}</kbd>
         ) : (
