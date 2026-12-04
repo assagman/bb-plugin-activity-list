@@ -1,7 +1,7 @@
 # bb Activity list
 
 A sidebar thread list for [bb](https://getbb.app) that keeps bb's look and
-adds three things:
+adds four things:
 
 - **Sort by activity.** Projects and threads sort by their latest activity,
   newest first, and move live as agents work. A busy sub-thread lifts its
@@ -16,9 +16,19 @@ adds three things:
   this. A service in a bb terminal is not the agent's work and does not
   hold back the unread dot. Work in a sub-thread does not hold back its
   parent's dot.
+- **Subtle creator cues.** User-opened threads stay plain; agent-spawned
+  threads and automation threads get distinct, minimal theme-token background
+  tints plus a small creator icon (`Bot` for agents, `Repeat` for automations)
+  so origin stays visible even on active or blocked rows. Automations and child
+  or plugin threads mark immediately from bb's sidebar data, a passive
+  `message.dispatch` hook remembers new standalone CLI/SDK spawns across
+  reloads, and a bounded one-time backfill imports pre-existing standalone
+  agent spawns from `<dataDir>/thread-storage/*/started-threads.txt`. Urgent
+  status accents (`needs-input` and `failed`) always take precedence for the
+  row background.
 - **Roll-ups and filters.** Group headers count the states inside, also when
   collapsed. Chips at the top filter the list to one state. The `?` chip
-  shows a legend.
+  shows a legend for both status glyphs and creator cues.
 
 bb's thread menu, right-click menu, rename dialog, keyboard shortcuts, and
 split drag work as in bb's own list. Pinned threads sort by activity too, not

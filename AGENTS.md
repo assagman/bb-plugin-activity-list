@@ -10,8 +10,12 @@ user view.
 | Path | Role |
 | --- | --- |
 | `src/model.ts` | Pure model: status classes, activity times, grouped and sorted trees. |
+| `src/origin.ts` | Pure creator-origin classifier and byte/entry-bounded KV helpers. |
+| `src/origin-backfill.ts` | Bounded, symlink-safe one-time backfill from `started-threads.txt` ledgers. |
+| `src/origin-contract.ts` | Shared dependency-free Standard Schema RPC contract for recorded origins. |
 | `src/prefs-parse.ts` | Stored-prefs schema and validating parser. |
 | `src/prefs.ts` | localStorage-backed React store for collapse and filter state. |
+| `src/OriginGlyph.tsx` | Creator-origin tints, tones, and decorative icon (`Bot` / `Repeat`). |
 | `src/StatusGlyph.tsx` | Status glyphs and their theme-token colors. |
 | `src/ActivityList.tsx` | The list root: loads threads and prefs, composes the parts below. |
 | `src/FilterBar.tsx` | Status filter chips and the glyph legend. |
@@ -20,8 +24,8 @@ user view.
 | `src/clock.ts` | Shared wall clock; only age labels subscribe to it. |
 | `src/ui.ts` | Class-name helpers shared by the components. |
 | `app.tsx` | Registers the list slot. |
-| `server.ts` | Empty backend. bb requires a server entry. |
-| `scripts/smoke.ts` | Release gate for the model and parser. Runs without bb. |
+| `server.ts` | Passively records initial non-user thread origins in KV and serves them over RPC. |
+| `scripts/smoke.ts` | Release gate for the model, origin logic, and parsers. Runs without bb. |
 | `skills/activity-list/` | Skill that agents in bb threads read. |
 
 ## Commands
@@ -42,12 +46,17 @@ works in a running bb (sort, glyphs, menu, filter, collapse).
 
 ## Rules
 
-- Colors: use bb theme tokens only (`attention`, `destructive`,
-  `warning-text`, `primary`, `muted-foreground`). No fixed hues.
+- Colors: use bb theme tokens only (`attention`, `destructive`, `warning`,
+  `warning-text`, `file-accent`, `primary`, `muted-foreground`). No fixed hues.
 - Keep bb's own running glyph for the working state; tint it with the
   working tone. A row glyph and its group-header count share one color.
-- Keep `src/model.ts` and `src/prefs-parse.ts` free of React and SDK runtime
-  imports, so the smoke gate runs under plain Node.
+- Keep `src/model.ts`, `src/origin.ts`, `src/origin-contract.ts`, and
+  `src/prefs-parse.ts` free of React, Node, and SDK runtime imports, so the
+  smoke gate runs under plain Node and the browser bundle stays Node-free.
+  Keep Node filesystem access isolated inside `src/origin-backfill.ts`.
+- Keep the `message.dispatch` hook in `server.ts` synchronous, fail-open
+  (always returns `{ action: "proceed" }`), and non-blocking so observation
+  never delays or rejects a turn.
 - Treat stored prefs as untrusted; parse them through `parsePrefs`.
 - Hover-only controls use `REVEAL_ON_INTENT`, not `hidden`: zero width keeps
   them in the tab order, and coarse-pointer devices always show them.

@@ -33,9 +33,21 @@ client. `bb plugin disable activity-list` brings bb's list back everywhere.
   parent's dot.
 - Group headers show colored counts of the states inside, also when collapsed.
 - Chips at the top filter the list to one state.
+- User-opened rows keep a plain background with no extra icon; agent-spawned
+  rows (`file-accent` tint + `Bot` icon) and automation rows (`warning` tint +
+  `Repeat` icon) carry subtle theme-token creator cues so origin stays visible
+  even on active or blocked rows. Automations and child or plugin threads mark
+  from bb's sidebar fields immediately, a passive `message.dispatch` hook
+  persists new standalone CLI/SDK spawns in plugin KV storage, and a one-time
+  read-only backfill imports pre-existing agent spawns from
+  `<dataDir>/thread-storage/*/started-threads.txt`. Urgent status tints
+  (`needs-input`, `failed`) take precedence for the row background.
 
 ## State
 
 Collapsed groups, collapsed sub-threads, and the filter are kept in the
 browser's local storage for this client. The `bb thread-list prefs` keys do not
-apply to this list.
+apply to this list. Non-user thread origins captured at creation or backfilled
+from historical ledgers are stored in plugin KV storage (`thread-origins:v1`,
+with one-time backfill marker `thread-origins-backfill:v1`) and cleaned up on
+`thread.deleted`.
