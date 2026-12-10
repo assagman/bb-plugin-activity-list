@@ -16,9 +16,16 @@ import {
   useSidebarThreadShortcut,
   experimental_useSidebarThreadSplit as useSidebarThreadSplit,
 } from "@get-bb/plugin-sdk/app";
-import { memo, useMemo } from "react";
+import { memo, useMemo, useState } from "react";
 import { useNow } from "./clock.ts";
-import { formatAge, rowState, type StatusKind } from "./model.ts";
+import {
+  formatAge,
+  isUrgentStatus,
+  type RowProminence,
+  rowProminence,
+  rowState,
+  type UrgentStatusKind,
+} from "./model.ts";
 import { ORIGIN_STYLE, OriginGlyph } from "./OriginGlyph.tsx";
 import { ORIGIN_LABEL, type ThreadOrigin } from "./origin.ts";
 import { StatusGlyph } from "./StatusGlyph.tsx";
@@ -33,9 +40,47 @@ const ROW_BASE_PADDING_PX = 8;
  * Row tint and side bar for states that block on the user, so they stand out
  * even when the glyph is small. Theme tokens only, like the glyphs.
  */
-const STATUS_ACCENT: Partial<Record<StatusKind, { row: string; bar: string }>> = {
+const STATUS_ACCENT: Readonly<Record<UrgentStatusKind, { row: string; bar: string }>> = {
   "needs-input": { row: "bg-attention/10", bar: "bg-attention" },
   error: { row: "bg-destructive/10", bar: "bg-destructive" },
+};
+
+/**
+ * Foreground and icon classes per row prominence tier. Every dimmed value is
+ * uncompounded so titles clear WCAG 2.1 AA (4.5:1) and non-idle status,
+ * origin, and monochrome provider icons clear 3.0:1 across light, dark, and
+ * touch viewports while resting agent rows recede behind regular rows.
+ */
+const ROW_PROMINENCE: Readonly<
+  Record<
+    RowProminence,
+    {
+      readonly status: string;
+      readonly provider: string;
+      readonly title: string;
+      readonly origin: string;
+    }
+  >
+> = {
+  prominent: {
+    status: "",
+    provider: "opacity-70",
+    title: "font-medium text-sidebar-foreground",
+    origin: "",
+  },
+  normal: {
+    status: "",
+    provider: "opacity-70",
+    title: "text-sidebar-foreground/80",
+    origin: "",
+  },
+  dimmed: {
+    status: "opacity-75 group-hover/row:opacity-100 group-focus-within/row:opacity-100",
+    provider: "opacity-55 group-hover/row:opacity-70 group-focus-within/row:opacity-70",
+    title:
+      "text-sidebar-foreground/70 group-hover/row:text-sidebar-foreground/80 group-focus-within/row:text-sidebar-foreground/80",
+    origin: "opacity-80 group-hover/row:opacity-100 group-focus-within/row:opacity-100",
+  },
 };
 
 /** Key cap for the row's jump shortcut, styled as bb's own sidebar shows it. */
@@ -109,19 +154,33 @@ export const ThreadRow = memo(function ThreadRow({
   // An unread row waits for its own live background work, as the counts and
   // chips do; a collapsed sub-thread's work is not this thread's turn.
   const { kind, label } = rowState(resolved, thread);
+  const [actionsMenuOpen, setActionsMenuOpen] = useState(false);
+  const [contextMenuOpen, setContextMenuOpen] = useState(false);
+  const isMenuOpen = actionsMenuOpen || contextMenuOpen;
   // Another plugin's status replaces bb's glyph, so this list's tint would
   // disagree with what the row shows; the row stays plain then.
-  const accent = resolved.rowStatus ? undefined : STATUS_ACCENT[kind];
+  const accent = !resolved.rowStatus && isUrgentStatus(kind) ? STATUS_ACCENT[kind] : undefined;
   const nonUserOrigin = origin === "user" ? null : origin;
   // Urgent status tints win over creator-origin tints; user rows stay plain.
   const rowBg = accent?.row ?? (nonUserOrigin ? ORIGIN_STYLE[nonUserOrigin].tint : undefined);
+  const tone =
+    ROW_PROMINENCE[
+      rowProminence({
+        origin,
+        kind,
+        rowStatusTone: resolved.rowStatus?.tone,
+        isActive,
+        isUnread: thread.isUnread,
+        isMenuOpen,
+      })
+    ];
   const originSuffix = nonUserOrigin ? `, ${ORIGIN_LABEL[nonUserOrigin]}` : "";
   const target = useMemo(() => toActionTarget(thread), [thread]);
   const childLabel = toggleLocked
     ? `${childCount} sub-threads, kept open: it contains the open thread`
     : `${isCollapsed ? "Show" : "Hide"} ${childCount} sub-threads`;
   return (
-    <ThreadActionsContextMenu thread={target}>
+    <ThreadActionsContextMenu thread={target} onOpenChange={setContextMenuOpen}>
       <div
         data-active={isActive || undefined}
         data-origin={nonUserOrigin ?? undefined}
@@ -159,21 +218,15 @@ export const ThreadRow = memo(function ThreadRow({
           indicator={resolved.indicator}
           rowStatus={resolved.rowStatus}
           decorative
+          className={tone.status}
         />
         <ProviderIcon
           providerKind="agent"
           provider={{ id: thread.providerId }}
           aria-hidden
-          className="size-3.5 shrink-0 opacity-70"
+          className={cx("size-3.5 shrink-0", tone.provider)}
         />
-        <span
-          className={cx(
-            "pointer-events-none min-w-0 flex-1 truncate",
-            thread.isUnread || isActive
-              ? "font-medium text-sidebar-foreground"
-              : "text-sidebar-foreground/80",
-          )}
-        >
+        <span className={cx("pointer-events-none min-w-0 flex-1 truncate", tone.title)}>
           <ThreadTitle threadId={thread.id} />
         </span>
         {childCount > 0 ? (
@@ -201,7 +254,7 @@ export const ThreadRow = memo(function ThreadRow({
             {childCount}
           </button>
         ) : null}
-        {nonUserOrigin ? <OriginGlyph origin={nonUserOrigin} /> : null}
+        {nonUserOrigin ? <OriginGlyph origin={nonUserOrigin} className={tone.origin} /> : null}
         {shortcut ? (
           <kbd className={KEYCAP_CLASS}>{shortcut.label}</kbd>
         ) : (
@@ -210,6 +263,7 @@ export const ThreadRow = memo(function ThreadRow({
         <ThreadActionsMenu
           thread={target}
           align="start"
+          onOpenChange={setActionsMenuOpen}
           trigger={(props) => (
             <button
               type="button"

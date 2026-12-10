@@ -5,7 +5,9 @@ import type {
   PluginSidebarProject,
   PluginSidebarThread,
   PluginSidebarThreadIndicator,
+  PluginSidebarThreadRowStatus,
 } from "@get-bb/plugin-sdk/app";
+import type { ThreadOrigin } from "./origin.ts";
 
 /** Group labels. Pinned and the personal project's "Threads" match bb's list. */
 const PINNED_GROUP_NAME = "Pinned";
@@ -90,6 +92,14 @@ export function statusFromIndicator(indicator: PluginSidebarThreadIndicator | st
   }
 }
 
+/** Status classes that block on or require urgent user attention. */
+export type UrgentStatusKind = "needs-input" | "error";
+
+/** True when a status class represents an urgent state that must never dim. */
+export function isUrgentStatus(kind: StatusKind): kind is UrgentStatusKind {
+  return kind === "needs-input" || kind === "error";
+}
+
 /** Calm states: no chip, no roll-up count; they are what the user looks past. */
 const CALM_KINDS: ReadonlySet<StatusKind> = new Set(["draft", "idle"]);
 
@@ -156,6 +166,43 @@ export function rowState(
   const kind = settledStatus(reported, thread);
   const bbLabel = kind === reported ? resolved.label : (resolved.rowStatus?.label ?? null);
   return { kind, label: bbLabel ?? STATUS_LABEL[kind] };
+}
+
+/** Visual prominence tier of a rendered thread row. */
+export type RowProminence = "prominent" | "normal" | "dimmed";
+
+/** Inputs that decide a row's visual prominence independent of theme tokens. */
+export interface RowProminenceInput {
+  origin: ThreadOrigin;
+  kind: StatusKind;
+  rowStatusTone?: PluginSidebarThreadRowStatus["tone"] | undefined;
+  isActive: boolean;
+  isUnread: boolean;
+  isMenuOpen: boolean;
+}
+
+/**
+ * Decides a row's visual prominence. Active rows are always prominent.
+ * Agent-spawned rows dim at rest (even when unread, so finished background
+ * spawns do not jump out above regular rows) and lift to normal while a row
+ * menu is open (avoiding unread font-weight reflow jitter); urgent states
+ * (needs-input, error, or a plugin error row status) never dim. Regular and
+ * automation rows stay normal when read and prominent when unread.
+ */
+export function rowProminence({
+  origin,
+  kind,
+  rowStatusTone,
+  isActive,
+  isUnread,
+  isMenuOpen,
+}: RowProminenceInput): RowProminence {
+  if (isActive) return "prominent";
+  const isUrgent = isUrgentStatus(kind) || rowStatusTone === "error";
+  if (origin === "agent" && !isUrgent) {
+    return isMenuOpen ? "normal" : "dimmed";
+  }
+  return isUnread ? "prominent" : "normal";
 }
 
 /** The thread fields the model reads; a subset keeps fixtures small. */

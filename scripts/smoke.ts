@@ -13,10 +13,12 @@ import {
   formatAge,
   groupView,
   HOUR_MS,
+  isUrgentStatus,
   MINUTE_MS,
   type ModelThread,
   projectName,
   ROLLUP_KINDS,
+  rowProminence,
   rowState,
   STATUS_PRIORITY,
   settledStatus,
@@ -827,6 +829,49 @@ const checks: [string, () => void | Promise<void>][] = [
       } finally {
         await rm(tmp, { recursive: true, force: true });
       }
+    },
+  ],
+  [
+    "row prominence dims resting agent rows while preserving active, menu, urgent, user, and automation states",
+    () => {
+      assert.equal(isUrgentStatus("needs-input"), true);
+      assert.equal(isUrgentStatus("error"), true);
+      assert.equal(isUrgentStatus("working"), false);
+      assert.equal(isUrgentStatus("unread"), false);
+
+      const base = {
+        kind: "idle" as const,
+        isActive: false,
+        isUnread: false,
+        isMenuOpen: false,
+      };
+      // Regular and automation rows never dim; unread or active makes them prominent.
+      assert.equal(rowProminence({ ...base, origin: "user" }), "normal");
+      assert.equal(rowProminence({ ...base, origin: "user", isUnread: true }), "prominent");
+      assert.equal(rowProminence({ ...base, origin: "automation" }), "normal");
+      assert.equal(rowProminence({ ...base, origin: "automation", isUnread: true }), "prominent");
+
+      // Resting agent rows dim even when unread or working; open menus lift to normal without bolding.
+      assert.equal(rowProminence({ ...base, origin: "agent" }), "dimmed");
+      assert.equal(rowProminence({ ...base, origin: "agent", kind: "working" }), "dimmed");
+      assert.equal(
+        rowProminence({ ...base, origin: "agent", kind: "unread", isUnread: true }),
+        "dimmed",
+      );
+      assert.equal(
+        rowProminence({ ...base, origin: "agent", isUnread: true, isMenuOpen: true }),
+        "normal",
+      );
+      assert.equal(rowProminence({ ...base, origin: "agent", isActive: true }), "prominent");
+
+      // Urgent states (needs-input, error, or plugin error rowStatus) never dim.
+      assert.equal(rowProminence({ ...base, origin: "agent", kind: "needs-input" }), "normal");
+      assert.equal(
+        rowProminence({ ...base, origin: "agent", kind: "error", isUnread: true }),
+        "prominent",
+      );
+      assert.equal(rowProminence({ ...base, origin: "agent", rowStatusTone: "error" }), "normal");
+      assert.equal(rowProminence({ ...base, origin: "agent", rowStatusTone: "running" }), "dimmed");
     },
   ],
 ];
