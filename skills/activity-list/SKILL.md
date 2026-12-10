@@ -33,15 +33,18 @@ client. `bb plugin disable activity-list` brings bb's list back everywhere.
   parent's dot.
 - Group headers show colored counts of the states inside, also when collapsed.
 - Chips at the top filter the list to one state.
-- User-opened rows keep a plain background with no extra icon; agent-spawned
-  rows (`file-accent` tint + `Bot` icon) and automation rows (`warning` tint +
-  `Repeat` icon) carry subtle theme-token creator cues so origin stays visible
-  even on active or blocked rows. Automations and child or plugin threads mark
-  from bb's sidebar fields immediately, a passive `message.dispatch` hook
+- User-opened rows keep a plain background with no extra icon; automation rows
+  keep a subtle `warning` tint + `Repeat` icon; agent-spawned rows use a paler
+  `file-accent` tint, softer `Bot` icon, and dimmed resting contrast so
+  background spawns recede behind regular threads while staying recognizable
+  and restoring full clarity on hover, focus, open actions/context menus,
+  active selection, or urgent states. Automations and child or plugin threads
+  mark from bb's sidebar fields immediately, a passive `message.dispatch` hook
   persists new standalone CLI/SDK spawns in plugin KV storage, and a one-time
   read-only backfill imports pre-existing agent spawns from
   `<dataDir>/thread-storage/*/started-threads.txt`. Urgent status tints
-  (`needs-input`, `failed`) take precedence for the row background.
+  (`needs-input` and `failed`) take precedence for the row background, and
+  those states plus plugin error row statuses always stay at full prominence.
 
 ## State
 

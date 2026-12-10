@@ -16,16 +16,17 @@ adds four things:
   this. A service in a bb terminal is not the agent's work and does not
   hold back the unread dot. Work in a sub-thread does not hold back its
   parent's dot.
-- **Subtle creator cues.** User-opened threads stay plain; agent-spawned
-  threads and automation threads get distinct, minimal theme-token background
-  tints plus a small creator icon (`Bot` for agents, `Repeat` for automations)
-  so origin stays visible even on active or blocked rows. Automations and child
-  or plugin threads mark immediately from bb's sidebar data, a passive
-  `message.dispatch` hook remembers new standalone CLI/SDK spawns across
-  reloads, and a bounded one-time backfill imports pre-existing standalone
-  agent spawns from `<dataDir>/thread-storage/*/started-threads.txt`. Urgent
-  status accents (`needs-input` and `failed`) always take precedence for the
-  row background.
+- **Subtle creator cues.** User-opened threads stay plain; automation threads
+  get a minimal theme-token tint and `Repeat` icon; agent-spawned threads get a
+  paler tint, a softer `Bot` icon, and dimmed resting contrast so background
+  spawns recede behind regular threads until hovered, focused, opened, shown
+  with an open actions/context menu, or urgent. Automations and child or plugin
+  threads mark immediately from bb's sidebar data, a passive `message.dispatch`
+  hook remembers new standalone CLI/SDK spawns across reloads, and a bounded
+  one-time backfill imports pre-existing standalone agent spawns from
+  `<dataDir>/thread-storage/*/started-threads.txt`. Urgent status accents
+  (`needs-input` and `failed`) take precedence for the row background, and
+  those states plus plugin error row statuses always render at full contrast.
 - **Roll-ups and filters.** Group headers count the states inside, also when
   collapsed. Chips at the top filter the list to one state. The `?` chip
   shows a legend for both status glyphs and creator cues.
